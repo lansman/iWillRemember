@@ -109,7 +109,29 @@ function iWR:GetUnitPlayerIdentity(unit)
     if issecretvalue and issecretvalue(unit) then return nil end
     local name, secondName = UnitName(unit)
     if (issecretvalue and (issecretvalue(name) or issecretvalue(secondName))) or type(name) ~= "string" then return nil end
-    return self:ResolvePlayerIdentity(name, secondName)
+    local resolvedName, resolvedRealm = self:ResolvePlayerIdentity(name, secondName)
+    if self:IsForeverClient() and resolvedName and not resolvedName:find(" ", 1, true) then
+        -- Some Forever unit lookups only expose the surname in the full display name.
+        local displayName = self:SharingCall(GetUnitName, unit, true)
+        if type(displayName) == "string" then
+            local fullName = self:ResolvePlayerIdentity((displayName:gsub("%s*%(%*%)$", "")))
+            if fullName:match("^(%S+) %S+$") == resolvedName then
+                return fullName, resolvedRealm
+            end
+        end
+    end
+    return resolvedName, resolvedRealm
+end
+
+local function UnitNoteKey(unit)
+    if iWR:IsForeverClient() then
+        return iWR:GetPlayerDatabaseKey(iWR:GetUnitPlayerIdentity(unit))
+    end
+    local fullName = iWR:SharingCall(GetUnitName, unit, true)
+    local name = iWR:SharingCall(GetUnitName, unit, false)
+    if type(name) ~= "string" then return nil end
+    local realm = select(2, strsplit("-", fullName or ""))
+    return iWR:GetPlayerDatabaseKey((name:gsub("%s*%(%*%)$", "")), realm)
 end
 
 function iWR:ResolveNoteIdentity(enteredName)
@@ -688,30 +710,11 @@ end
 -- │      Function: Add note to Tooltip     │
 -- ╰────────────────────────────────────────╯
 function iWR:AddNoteToGameTooltip(self, ...)
-    local name, unit = self:GetUnit()
+    local _, unit = self:GetUnit()
+    if iWR:IsSharingSecret(unit) or not unit or not iWR:SharingCall(UnitIsPlayer, unit) then return end
 
-    -- Secret value guard for retail 12.0+
-    local issv = _G.issecretvalue
-    if issv and unit and issv(unit) then return end
-
-    -- Check if the unit is valid and is a player
-    if not unit or not UnitIsPlayer(unit) then
-        return
-    end
-
-    -- Get the player's realm and format the database key
-    local targetNameWithRealm = GetUnitName(unit, true)
-    local targetName = GetUnitName(unit, false)
-
-    -- Secret value guard for name/realm
-    if issv and ((targetNameWithRealm and issv(targetNameWithRealm)) or (targetName and issv(targetName))) then return end
-
-    local targetRealm = select(2, strsplit("-", targetNameWithRealm or "")) or iWR.CurrentRealm
-    targetName = targetName and targetName:match("^(.-)%s*%(%*%)$") or targetName -- Remove (*) if present
-    
-    -- Format name and realm for database key
-    local capitalizedName, capitalizedRealm = iWR:FormatNameAndRealm(targetName, targetRealm)
-    local databaseKey = capitalizedName .. "-" .. capitalizedRealm
+    local databaseKey = UnitNoteKey(unit)
+    if not databaseKey then return end
 
     -- Get player data from the database
     local data = iWR:GetDatabaseEntry(databaseKey)
@@ -1048,15 +1051,8 @@ function iWR:SetTargetFrameShadowedUnitFrames()
     if shadowunitframes then
         iWR:DebugMsg("Using Portrait Parent: " .. portraitParent:GetName(), 3)
 
-        -- Get the target's name and realm for database lookup
-        local targetNameWithRealm = GetUnitName("target", true)
-        local targetName = GetUnitName("target", false)
-        local targetRealm = select(2, strsplit("-", targetNameWithRealm or "")) or iWR.CurrentRealm
-        targetName = targetName and targetName:match("^(.-)%s*%(%*%)$") or targetName -- Remove (*) if present
-
-        -- Format name and realm for database key
-        local capitalizedName, capitalizedRealm = iWR:FormatNameAndRealm(targetName, targetRealm)
-        local databaseKey = capitalizedName .. "-" .. capitalizedRealm
+        local databaseKey = UnitNoteKey("target")
+        if not databaseKey then return end
 
         -- Ensure the database entry exists
         if not iWRDatabase[databaseKey] then
@@ -1134,15 +1130,8 @@ function iWR:SetTargetFrameForeverDragon()
             or portraitParent
         iWR:DebugMsg("Using Portrait Parent: " .. portraitParent:GetName(), 3)
 
-        -- Get the target's name and realm for database lookup
-        local targetNameWithRealm = GetUnitName("target", true)
-        local targetName = GetUnitName("target", false)
-        local targetRealm = select(2, strsplit("-", targetNameWithRealm or "")) or iWR.CurrentRealm
-        targetName = targetName and targetName:match("^(.-)%s*%(%*%)$") or targetName -- Remove (*) if present
-
-        -- Format name and realm for database key
-        local capitalizedName, capitalizedRealm = iWR:FormatNameAndRealm(targetName, targetRealm)
-        local databaseKey = capitalizedName .. "-" .. capitalizedRealm
+        local databaseKey = UnitNoteKey("target")
+        if not databaseKey then return end
 
         -- Ensure the database entry exists
         if not iWRDatabase[databaseKey] then
@@ -1216,15 +1205,8 @@ function iWR:SetTargetFrameDefault()
         return
     end
 
-    -- Get the target's name and realm for database lookup
-    local targetNameWithRealm = GetUnitName("target", true)
-    local targetName = GetUnitName("target", false)
-    local targetRealm = select(2, strsplit("-", targetNameWithRealm or "")) or iWR.CurrentRealm
-    targetName = targetName and targetName:match("^(.-)%s*%(%*%)$") or targetName -- Remove (*) if present
-
-    -- Format name and realm for database key
-    local capitalizedName, capitalizedRealm = iWR:FormatNameAndRealm(targetName, targetRealm)
-    local databaseKey = capitalizedName .. "-" .. capitalizedRealm
+    local databaseKey = UnitNoteKey("target")
+    if not databaseKey then return end
 
     -- Ensure the database entry exists
     if not iWRDatabase[databaseKey] then
@@ -1319,22 +1301,6 @@ function iWR:SetTargetingFrame()
         iWR.customFrame:Hide()
     end
 
-    -- Get target name and realm
-    local targetNameWithRealm = GetUnitName("target", true)
-    local targetName = GetUnitName("target", false)
-
-    -- Secret value guard for retail 12.0+
-    local issv = _G.issecretvalue
-    if issv and ((targetNameWithRealm and issv(targetNameWithRealm)) or (targetName and issv(targetName))) then return end
-
-    local targetRealm = select(2, strsplit("-", targetNameWithRealm or ""))
-    targetName = targetName and targetName:match("^(.-)%s*%(%*%)$") or targetName -- Remove (*) if present
-
-    -- Use current realm if no realm is found
-    if not targetRealm or targetRealm == "" then
-        targetRealm = iWR.CurrentRealm
-    end
-
     -- Reset Classic texture only if iWR modified it
     if iWR.modifiedTargetTexture and TargetFrameTextureFrameTexture then
         -- Restore correct texture based on target classification (elite/rare/boss/normal)
@@ -1354,10 +1320,10 @@ function iWR:SetTargetingFrame()
         iWR.modifiedTargetTexture = false
     end
     -- Only proceed for players
-    if not UnitExists("target") or not UnitIsPlayer("target") then
+    if not UnitExists("target") or not iWR:SharingCall(UnitIsPlayer, "target") then
         if UnitExists("target") then
             local classification = UnitClassification("target") or "normal"
-            iWR:DebugMsg("Target is NPC [" .. (GetUnitName("target", false) or "Unknown") .. "], classification: " .. classification .. ". Skipping. [SetTargetingFrame]", 3)
+            iWR:DebugMsg("Target is NPC [" .. (iWR:SharingCall(GetUnitName, "target", false) or "Unknown") .. "], classification: " .. classification .. ". Skipping. [SetTargetingFrame]", 3)
         end
         return
     end
@@ -1367,19 +1333,18 @@ function iWR:SetTargetingFrame()
         iWRNoteInput:SetText(L["DefaultNoteInput"])
     end
 
-    -- Format the database key as "Name-Realm"
-    local databaseKey, resolvedTargetName, resolvedTargetRealm = iWR:GetPlayerDatabaseKey(targetName, targetRealm)
-    targetName, targetRealm = resolvedTargetName, resolvedTargetRealm
+    local databaseKey, targetName, targetRealm = UnitNoteKey("target")
+    if not databaseKey then return end
 
     -- Check if the target is in the database
     if not iWRDatabase[databaseKey] then
-        local _, class = UnitClass("target")
-        local _, race = UnitRace("target")
+        local _, class = iWR:SharingCall(UnitClass, "target")
+        local _, race = iWR:SharingCall(UnitRace, "target")
 
         -- Guild Watchlist: auto-import if target's guild is watched
-        local guildName = GetGuildInfo("target")
+        local guildName = iWR:SharingCall(GetGuildInfo, "target")
         if guildName and iWRSettings.GuildWatchlist and iWRSettings.GuildWatchlist[guildName] then
-            iWR:CheckGuildWatchlist(databaseKey, guildName, targetName, targetRealm, class, race, UnitFactionGroup("target"))
+            iWR:CheckGuildWatchlist(databaseKey, guildName, targetName, targetRealm, class, race, iWR:SharingCall(UnitFactionGroup, "target"))
         end
 
         -- Re-check after potential guild import
@@ -1389,7 +1354,7 @@ function iWR:SetTargetingFrame()
             if databaseKey == "Baldvin-Spineshatter" and toc >= 20500 and toc < 30000 and UnitName("player") ~= "Baldvin" then
                 local currentTime, currentDate = iWR:GetCurrentTimeByHours()
                 local dbName = class and (iWR.Colors.Classes[class] .. "Baldvin") or (iWR.Colors.Gray .. "Baldvin")
-                local faction = UnitFactionGroup("target") or ""
+                local faction = iWR:SharingCall(UnitFactionGroup, "target") or ""
                 iWRDatabase[databaseKey] = {
                     "iWR Author",                           -- [1] Note
                     10,                                     -- [2] Type (Superior)
@@ -1423,16 +1388,16 @@ function iWR:SetTargetingFrame()
 
     -- If the target is in the database and has a valid type
     if iWRDatabase[databaseKey][2] ~= 0 then
-        local _, class = UnitClass("target")
-        local _, race = UnitRace("target")
+        local _, class = iWR:SharingCall(UnitClass, "target")
+        local _, race = iWR:SharingCall(UnitRace, "target")
 
         -- Verify and update the class in the database if necessary
-        iWR:VerifyTargetClassinDB(databaseKey, class)
+        iWR:VerifyTargetClassinDB(databaseKey, class, targetName)
         iWRDatabase[databaseKey][12] = class or iWRDatabase[databaseKey][12] or ""
         iWRDatabase[databaseKey][13] = race or iWRDatabase[databaseKey][13] or ""
 
         -- Update faction if available and missing
-        local faction = UnitFactionGroup("target")
+        local faction = iWR:SharingCall(UnitFactionGroup, "target")
         if faction then
             if not iWRDatabase[databaseKey][8] or iWRDatabase[databaseKey][8] == "" then
                 iWRDatabase[databaseKey][8] = faction
@@ -2040,20 +2005,8 @@ function iWR:RegisterChatFilters()
     end
 end
 
-function iWR:VerifyTargetClassinDB(databasekey, targetClass)
-    if iWRDatabase[databasekey][2] ~= 0 and targetClass then
-
-        -- Get target name and realm
-        local targetNameWithRealm = GetUnitName("target", true)
-        local targetName = GetUnitName("target", false)
-        local targetRealm = select(2, strsplit("-", targetNameWithRealm or ""))
-        targetName = targetName and targetName:match("^(.-)%s*%(%*%)$") or targetName -- Remove (*) if present
-
-        -- Use current realm if no realm is found
-        if not targetRealm or targetRealm == "" then
-            targetRealm = iWR.CurrentRealm
-        end
-        local _, resolvedTargetName = iWR:GetPlayerDatabaseKey(targetName, targetRealm)
+function iWR:VerifyTargetClassinDB(databasekey, targetClass, resolvedTargetName)
+    if iWRDatabase[databasekey][2] ~= 0 and targetClass and resolvedTargetName then
         local storedValue = iWRDatabase[databasekey][4] or ""
         local storedName = StripColorCodes(storedValue)
         local coloredTargetName = iWR:ColorizePlayerNameByClass(resolvedTargetName, targetClass)
@@ -2283,25 +2236,12 @@ function iWR:MenuOpen(menuName, classToken, raceToken)
         else
             iWRNameInput:SetText(L["DefaultNameInput"])
             iWRNoteInput:SetText(L["DefaultNoteInput"])
-            if UnitExists("target") and UnitIsPlayer("target") then
-                local playerName, playerSecondName = UnitName("target")
-                local nameIsSecret = issv and playerName and issv(playerName)
-                if not nameIsSecret then
-                    playerName = iWR:ResolvePlayerIdentity(playerName, playerSecondName)
-                    local _, class = UnitClass("target")
-                    if class then
-                        iWRNameInput:SetText(iWR:ColorizePlayerNameByClass(playerName, class))
-                    else
-                        iWRNameInput:SetText(playerName)
-                    end
-                    lookupName = playerName
-                    local targetRealm = "Forever"
-                    local realmIsSecret = issv and targetRealm and issv(targetRealm)
-                    if not realmIsSecret then
-                        lookupRealm = (targetRealm and targetRealm ~= "") and targetRealm or iWR.CurrentRealm
-                    else
-                        lookupRealm = iWR.CurrentRealm
-                    end
+            if UnitExists("target") and iWR:SharingCall(UnitIsPlayer, "target") then
+                local _, playerName, playerRealm = UnitNoteKey("target")
+                if playerName then
+                    local _, class = iWR:SharingCall(UnitClass, "target")
+                    iWRNameInput:SetText(class and iWR:ColorizePlayerNameByClass(playerName, class) or playerName)
+                    lookupName, lookupRealm = playerName, playerRealm
                 end
             end
         end
